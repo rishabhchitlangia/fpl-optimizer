@@ -192,6 +192,14 @@ OWNERSHIP_PRICE_CONFIDENCE_SPAN = 1.5
 #: Highest start rate ownership alone will imply.
 OWNERSHIP_START_CEILING = 0.92
 
+#: Current-season matches after which ownership no longer floors minutes.
+#: Ownership lags role changes: a heavily-owned player who has just lost his
+#: place is still heavily owned, and the floor kept projecting him to start.
+#: Once a player's own recent matches are known they are the better evidence;
+#: in the backtest, blending ownership into a start prediction built from them
+#: made it worse.
+OWNERSHIP_FLOOR_MAX_GAMES = 3
+
 #: Sensitivity of the no-history prior to club strength, per point of the
 #: game's 1-5 ``strength_overall`` scale.
 TEAM_STRENGTH_BETA = 0.08
@@ -278,6 +286,9 @@ class Projection:
             the probability of a clean sheet in *at least one* fixture.
         expected_goal_involvement: Expected goals plus assists for this player
             over the horizon. ``None`` when no results model is available.
+        components: Expected points by scoring component (appearance, goals,
+            clean sheets, DefCon, ...). Filled by :mod:`fpl.xpts`; empty for
+            models that do not decompose their projection.
     """
 
     player_id: int
@@ -290,6 +301,7 @@ class Projection:
     model: str = ""
     clean_sheet_probability: float | None = None
     expected_goal_involvement: float | None = None
+    components: dict[str, float] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- #
@@ -1221,6 +1233,8 @@ class BayesianRateScorer(PlayerScorer):
         #     starts -- without copying its view of who is good.
         # ...and faded out at the cheap end, where ownership signals bench
         # fodder rather than a starting berth. See _ownership_confidence.
+        if len(current) >= OWNERSHIP_FLOOR_MAX_GAMES:
+            return min(90.0, minutes)
         ownership = float(player.get("selected_by_percent") or 0.0)
         ownership_share = min(1.0, ownership / OWNERSHIP_NAILED_PIVOT)
         ownership_floor = (ownership_share
@@ -1414,6 +1428,9 @@ def build_scorer(bootstrap: dict, fixtures: Sequence[dict],
         return EPNextScorer(bootstrap, fixtures)
     if model == "bayes":
         return BayesianRateScorer(bootstrap, fixtures, summaries, fixture_model)
+    if model == "xpts":
+        from fpl.xpts import ComponentScorer
+        return ComponentScorer(bootstrap, fixtures, summaries)
     if model == "blended":
         return BlendedScorer(
             BayesianRateScorer(bootstrap, fixtures, summaries, fixture_model),
@@ -1440,7 +1457,16 @@ def build_scorer(bootstrap: dict, fixtures: Sequence[dict],
     # awkward next fixture gets marked down on a single gameweek's figure
     # extrapolated across the whole horizon. ``--model blended`` is still
     # there for comparison, but it is no longer what you get by default.
+    #
+    # Since then the component model (fpl/xpts.py) has replaced it as the
+    # default: on the leak-free backtest its top-20 picks outscore the
+    # Bayesian model's by about a quarter of a point per player per gameweek
+    # next week and a third of a point over three, its projections are far
+    # better calibrated, and its team-strength fit predicts goals better than
+    # assuming every club is average -- which the Dixon-Coles fit did not.
+    # ``--model bayes`` keeps the old model available for comparison.
     if not summaries:
         log.warning("No player history available; falling back to ep_next.")
         return EPNextScorer(bootstrap, fixtures)
-    return BayesianRateScorer(bootstrap, fixtures, summaries, fixture_model)
+    from fpl.xpts import ComponentScorer
+    return ComponentScorer(bootstrap, fixtures, summaries)

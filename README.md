@@ -311,6 +311,58 @@ not when you are ahead.
 
 ## How the projection model works
 
+The default model (`fpl/xpts.py`, `--model auto` or `--model xpts`) builds each
+player's expected points per fixture from FPL's scoring table, one component at
+a time:
+
+| Component | Built from |
+|---|---|
+| Appearance | P(60+ min) × 2 + P(1–59 min) × 1 |
+| Goals | xG/90 × position conversion × attack factor × minutes |
+| Assists | xA/90 (70%) and actual FPL assists/90 (30%) × attack factor × minutes |
+| Clean sheet | P(60+ min) × P(club concedes none) × points for the position |
+| Goals conceded | −E[⌊goals against ÷ 2⌋] while starting (GK, DEF) |
+| Saves | E[⌊saves ÷ 3⌋] from saves/90 and the opponent's attack (GK) |
+| Defensive contributions | P(start) × P(CBIT ≥ 10 or CBIRT ≥ 12), negative binomial |
+| Bonus | bonus/90 × a blend of the attack and clean-sheet factors × minutes |
+| Cards | −(yellows + 3 × reds)/90 × minutes |
+
+`python main.py --explain Haaland` prints this breakdown for any player.
+
+**Minutes** are a start probability, minutes if starting and a chance of a
+substitute appearance, from the player's recent matches with steep recency
+weighting: the last two or three matches carry almost all the information.
+Ownership plays no part: it lags role changes, and blending it in made start
+predictions worse. Blank matches before a cleared injury flag are not counted
+as being dropped.
+
+**Team strength** is a log-linear model fitted on expected goals blended with
+actual goals (80/20), with a ridge penalty and a ten-week half-life. Fitted on
+goals alone, the previous Dixon-Coles model predicted the next gameweek's goals
+*worse than assuming every club is average*; this one beats both.
+Attacking fixture factors compare a club's expected goals in a fixture with
+**its own** average, not the league's, so a strong club's strength is counted
+once — in the rate its players earned — rather than again in every fixture.
+
+**Calibrations**, all fitted only on data available at the time:
+
+- FPL's counting differs from the expected-stats feed, stably across four
+  seasons: defenders score about 80% of their xG, and FPL credits forwards with
+  about 2.2× their xA in assists (flick-ons, rebounds and penalties won). Each
+  player's xG and xA are scaled by his position's ratio.
+- A Poisson undercounts goalless matches, so clean-sheet probabilities are
+  rescaled until they match the share of clean sheets actually kept.
+- DefCon hit chances are rescaled so the model's hits match the observed hits.
+
+Rates (xG, xA, bonus, saves, defensive actions, cards) shrink this season's
+per-90 figure toward past seasons, whose weight is capped at 12 90s so they
+cannot outvote the current one, and toward a price-based prior for the
+position.
+
+### The previous model
+
+`--model bayes` keeps the original rate model, described below for reference.
+
 **The problem:** FPL's own `ep_next` field saturates at 4.0. Pre-season, Haaland
 (£15.5m) and Gabriel (£8.0m) both sit at the cap — it cannot rank the top of the
 market at all. A squad built on it is legal but competitively worthless.
@@ -526,33 +578,41 @@ python -m fpl.backtest
 
 This rewinds the data to the end of each past gameweek — results, player
 history, prices, ownership — projects forward, and scores the projection
-against what happened. Figures for 2026/27 through gameweek 10:
+against what happened. Figures for 2026/27, cutoffs gameweek 4–12:
 
-| Predicting the next gameweek | Rank correlation | Edge (pts/player/GW) |
-|---|---|---|
-| Rank by total points so far | 0.22 | +1.0 |
-| Rank by minutes played | 0.26 | +0.9 |
-| The model | 0.34 | +1.6 |
+| Predicting the next gameweek | Rank correlation | Edge (pts/player/GW) | Top-tenth over-prediction |
+|---|---|---|---|
+| Rank by total points so far | 0.19 | +0.8 | — |
+| Rank by minutes played | 0.23 | +0.8 | — |
+| Previous model (`bayes`) | 0.34 | +1.4 | +0.64 |
+| **Component model (default)** | 0.31 | **+1.7** | **+0.03** |
+
+| Predicting the next three gameweeks | Rank correlation | Edge | Top-tenth over-prediction |
+|---|---|---|---|
+| Previous model (`bayes`) | 0.36 | +0.8 | +1.24 |
+| **Component model (default)** | 0.34 | **+1.1** | **+0.42** |
 
 *Edge* is how much the model's 20 highest-rated players outscored the average
-regular starter. Read these numbers before reading any projection:
+regular starter. *Top-tenth over-prediction* is how far the players the model
+rates highest fall short of their projection, per gameweek.
 
-- **The signal is real but modest.** A single player's projection is typically
-  off by three to four points over a few gameweeks. Differences between two
-  plans smaller than about five points are not distinguishable.
-- **Minutes are the largest error.** With perfect knowledge of who plays, rank
-  correlation would roughly double. Confirmed line-ups are not in the API.
-- **Projections are calibrated for the next gameweek and still optimistic
-  further out.** A gap between two players is worth about 90% of what it says
-  for the coming gameweek and about 75% over three.
-- **Over three gameweeks the model ranks better but does not pick the top
-  better.** Rank correlation is 0.35 against 0.28 for minutes played, yet its
-  top-20 edge (+1.1) is no higher than that baseline's (+1.2) on the four
-  windows available.
-- **`ep_next` cannot be evaluated.** Its past values are not published, so
-  any backtest of it reads hindsight.
+- **The component model picks better players and is honest about them.** Its
+  favourites outscore the previous model's by a quarter of a point per player
+  per gameweek, and the projection for those players is almost exactly right
+  next week rather than overstated by two-thirds of a point.
+- **The previous model orders the whole player pool slightly better** (rank
+  correlation 0.34 against 0.31). The difference sits mostly among fringe
+  players nobody would pick. A 50/50 blend of the two keeps that ordering but
+  gives back much of the calibration gain, so the default is the component
+  model alone.
+- **The signal is real but modest.** A single player's projection is
+  typically off by three to four points over a few gameweeks. Differences
+  between two plans smaller than about five points are not distinguishable.
+- **Minutes are the largest error.** Confirmed line-ups are not in the API.
+- **`ep_next` cannot be evaluated.** Its past values are not published, so any
+  backtest of it reads hindsight.
 
-The model was tuned on roughly 1,300 player-gameweeks from one season. That is
+The model was tuned on roughly 2,000 player-gameweeks from one season. That is
 enough to reject bad settings, not enough to trust fine ones.
 
 ---
@@ -584,9 +644,10 @@ fpl/
   visualize.py    HTML pitch view of a squad
   server.py       Local server for the interactive squad editor
   planner.py      Multi-gameweek transfer planning (multi-period MILP)
+  xpts.py         Component expected-points model (the default)
   backtest.py     Point-in-time evaluation of the model against outcomes
 main.py           CLI
-tests/            231 tests, live data + simulated seasons + live server
+tests/            268 tests, live data + simulated seasons + live server
 RULES.md          Researched 2026/27 rules, with citations
 data/cache/       Cached API responses (gitignored)
 ```
@@ -599,7 +660,7 @@ data/cache/       Cached API responses (gitignored)
 python -m unittest discover -s tests -v
 ```
 
-231 tests covering the sell-on fee, formation enumeration, squad legality
+268 tests covering the sell-on fee, formation enumeration, squad legality
 (size, positions, budget, 3-per-club), captain selection, transfer hit
 arithmetic, and chip availability windows. They run against live cached data,
 so they double as an assertion that the API still matches RULES.md — if FPL

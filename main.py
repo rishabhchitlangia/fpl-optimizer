@@ -74,8 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
              "players with good fixture runs.",
     )
     parser.add_argument(
-        "--model", choices=["auto", "bayes", "ep_next", "blended"], default="auto",
-        help="Predicted-points model. 'auto' picks by season stage.",
+        "--model", choices=["auto", "xpts", "bayes", "ep_next", "blended"], default="auto",
+        help="Predicted-points model. 'auto' is the component model (xpts) "
+             "whenever player history is available.",
     )
     parser.add_argument(
         "--free-transfers", type=int, default=1,
@@ -130,6 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--html", metavar="PATH", default=None,
         help="Also write the suggested squad to an HTML pitch view at PATH, "
              "which you can open in any browser.",
+    )
+    parser.add_argument(
+        "--explain", action="append", default=[], metavar="PLAYER",
+        help="Print where a player's projection comes from, component by "
+             "component (minutes, goals, clean sheets, DefCon, ...). Name or "
+             "ID. Repeatable.",
     )
     parser.add_argument(
         "--refresh", action="store_true",
@@ -313,6 +320,35 @@ def render_plan(path, bootstrap: dict) -> Table:
     return table
 
 
+COMPONENT_LABELS = [
+    ("appearance", "Appearance"), ("goals", "Goals"), ("assists", "Assists"),
+    ("clean_sheets", "Clean sheets"), ("conceded", "Goals conceded"),
+    ("saves", "Saves"), ("defcon", "Defensive contributions"),
+    ("bonus", "Bonus"), ("cards", "Cards"), ("set_pieces", "Set-piece duty"),
+]
+
+
+def render_explanation(player: dict, projection, teams: dict[int, dict]) -> Table:
+    """Break one player's projection into the scoring components behind it."""
+    team = teams.get(player["team"], {}).get("short_name", "?")
+    table = Table(
+        title=(f"{player['web_name']} ({team}, £{player['now_cost'] / 10:.1f}m): "
+               f"{projection.expected_points:.2f} projected"),
+        title_style="bold",
+    )
+    table.add_column("Component")
+    table.add_column("Points", justify="right")
+    for key, label in COMPONENT_LABELS:
+        value = projection.components.get(key)
+        if value is None or abs(value) < 0.005:
+            continue
+        table.add_row(label, f"{value:+.2f}")
+    table.add_row("[bold]Total[/bold]", f"[bold]{projection.expected_points:.2f}[/bold]")
+    table.caption = (f"Expected minutes per fixture {projection.expected_minutes:.0f}, "
+                     f"availability {projection.availability:.0%}")
+    return table
+
+
 def render_chips(flags) -> Table:
     """Render chip flags with their triggering metric."""
     table = Table(title="Chip flags", title_style="bold", header_style="bold cyan")
@@ -401,6 +437,19 @@ def main(argv: list[str] | None = None) -> int:
     projections = scorer.project(horizon)
     sample = next(iter(projections.values()), None)
     console.print(f"[dim]Model: {sample.model if sample else scorer.name}[/dim]")
+
+    if args.explain:
+        teams = data.team_lookup(bootstrap)
+        for token in args.explain:
+            pid = resolve_player(token, players)
+            projection = projections.get(pid)
+            if projection is None:
+                continue
+            if not projection.components:
+                console.print(f"[yellow]The {projection.model} model does not break "
+                              f"projections into components; use --model xpts.[/yellow]")
+                break
+            console.print(render_explanation(players[pid], projection, teams))
 
     finished = len(dixon_coles.finished_matches(fixtures))
     if finished < dixon_coles.MIN_MATCHES_TO_FIT:

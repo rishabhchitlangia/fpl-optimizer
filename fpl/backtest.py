@@ -118,6 +118,7 @@ def rewind_bootstrap(bootstrap: dict, summaries: dict[int, dict],
                     round(100.0 * float(last["selected"]) / managers, 1))
         copy["status"] = "a"
         copy["news"] = ""
+        copy["news_added"] = None
         copy["chance_of_playing_next_round"] = None
         copy["chance_of_playing_this_round"] = None
         copy["ep_next"] = "0.0"
@@ -399,7 +400,8 @@ def main() -> int:
         print(f"  {'predictor':18s} {'rank':>6} {'edge':>6} {'slope':>6} {'top-10% excess':>15}")
         rows = [(f"baseline: {kind}", baseline_predictor(kind), False)
                 for kind in ("total", "form", "minutes", "price")]
-        rows.append(("the model", model_predictor("bayes"), True))
+        rows.append(("old model (bayes)", model_predictor("bayes"), True))
+        rows.append(("model (xpts)", model_predictor("xpts"), True))
         for label, predictor, on_points_scale in rows:
             summary = summarise(walk_forward(bootstrap, fixtures, summaries,
                                              predictor, cutoffs, horizon=horizon))

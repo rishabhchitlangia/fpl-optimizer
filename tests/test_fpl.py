@@ -785,9 +785,15 @@ class TestModelSelection(unittest.TestCase):
         players = data.player_lookup(cls.bootstrap)
         cls.summaries = data.get_all_element_summaries(list(players))
 
-    def test_auto_is_the_rate_model_when_history_is_available(self):
+    def test_auto_is_the_component_model_when_history_is_available(self):
+        from fpl.xpts import ComponentScorer
         scorer = scoring.build_scorer(
             self.bootstrap, self.fixtures, self.summaries, "auto")
+        self.assertIsInstance(scorer, ComponentScorer)
+
+    def test_the_old_rate_model_is_still_available(self):
+        scorer = scoring.build_scorer(
+            self.bootstrap, self.fixtures, self.summaries, "bayes")
         self.assertIsInstance(scorer, scoring.BayesianRateScorer)
 
     def test_auto_falls_back_to_ep_next_without_history(self):
