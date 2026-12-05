@@ -333,8 +333,25 @@ a time:
 substitute appearance, from the player's recent matches with steep recency
 weighting: the last two or three matches carry almost all the information.
 Ownership plays no part: it lags role changes, and blending it in made start
-predictions worse. Blank matches before a cleared injury flag are not counted
-as being dropped.
+predictions worse.
+
+A match missed through a ban or an injury is not a manager's choice, so it
+counts for a quarter of a benching rather than a full one:
+
+- **Bans** are read from the card counts in every match row: a red card, or
+  a fifth booking by gameweek 19, tenth by 32 or fifteenth at any point. The
+  blanks straight after, up to the ban's length and only until he plays
+  again, are the ban.
+- **Injuries** are read from FPL's news stamp, which marks when a flag was
+  raised or changed and is left alone when it clears. The blanks after it
+  until he plays again are the absence, and so are the blanks just before an
+  update if he was a regular. A cleared flag excuses three blanks at most,
+  since nothing says when it cleared.
+
+Counting the absence as a full benching left players back from a ban with a
+32% chance of starting when 53% did; ignoring it gave 63%; a quarter gives
+45%. Back from a one-match ban, 7 of 10 started the next match; back from
+three, 3 of 7.
 
 **Team strength** is a log-linear model fitted on expected goals blended with
 actual goals (80/20), with a ridge penalty and a ten-week half-life. Fitted on
@@ -647,7 +664,7 @@ fpl/
   xpts.py         Component expected-points model (the default)
   backtest.py     Point-in-time evaluation of the model against outcomes
 main.py           CLI
-tests/            270 tests, live data + simulated seasons + live server
+tests/            281 tests, live data + simulated seasons + live server
 RULES.md          Researched 2026/27 rules, with citations
 data/cache/       Cached API responses (gitignored)
 ```
@@ -660,7 +677,7 @@ data/cache/       Cached API responses (gitignored)
 python -m unittest discover -s tests -v
 ```
 
-270 tests covering the sell-on fee, formation enumeration, squad legality
+281 tests covering the sell-on fee, formation enumeration, squad legality
 (size, positions, budget, 3-per-club), captain selection, transfer hit
 arithmetic, and chip availability windows. They run against live cached data,
 so they double as an assertion that the API still matches RULES.md — if FPL

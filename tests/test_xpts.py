@@ -18,6 +18,14 @@ from scipy import stats
 from fpl import backtest, data, scoring, xpts
 
 
+_SEASON_START = datetime(2026, 8, 16, tzinfo=timezone.utc)
+
+
+def _week(i, days=0):
+    """Kick-off of match ``i`` of a synthetic weekly season, shifted by ``days``."""
+    return (_SEASON_START + timedelta(days=7 * i + days)).isoformat().replace("+00:00", "Z")
+
+
 def _live():
     bootstrap = data.get_bootstrap()
     fixtures = data.get_fixtures()
@@ -213,15 +221,23 @@ class TestMinutesModel(unittest.TestCase):
         cls.defender = next(p for p in cls.bootstrap["elements"]
                             if p["element_type"] == 2 and p["now_cost"] >= 50)
 
-    def _with_history(self, minutes, starts=None, **player_fields):
-        start = datetime(2026, 8, 16, tzinfo=timezone.utc)
+    def _with_history(self, minutes, starts=None, yellows=(), reds=(), **player_fields):
+        """A defender with a synthetic season, one match a week from 16 Aug.
+
+        ``yellows`` and ``reds`` are the positions of matches with a card.
+        """
         starts = starts if starts is not None else [1 if m >= 45 else 0 for m in minutes]
-        history = [{"round": i + 1, "minutes": m, "starts": s,
-                    "kickoff_time": (start + timedelta(days=7 * i)).isoformat().replace("+00:00", "Z")}
+        history = [{"round": i + 1, "minutes": m, "starts": s, "kickoff_time": _week(i),
+                    "yellow_cards": 1 if i in yellows else 0,
+                    "red_cards": 1 if i in reds else 0}
                    for i, (m, s) in enumerate(zip(minutes, starts))]
         player = dict(self.defender, status="a", news="", news_added=None, **player_fields)
         self.scorer.summaries[player["id"]] = {"history": history, "history_past": []}
         return player, history
+
+    def _p_start(self, player, history):
+        self.scorer.summaries[player["id"]] = {"history": history, "history_past": []}
+        return self.scorer.minutes_model(player).p_start
 
     def tearDown(self):
         self.scorer.summaries[self.defender["id"]] = self.summaries[self.defender["id"]]
@@ -242,29 +258,99 @@ class TestMinutesModel(unittest.TestCase):
         self.assertAlmostEqual(self.scorer.minutes_model(popular).p_start,
                                self.scorer.minutes_model(unknown).p_start)
 
-    def test_blanks_before_a_cleared_injury_flag_are_forgiven(self):
-        minutes = [90] * 8 + [0, 0, 0, 90]
-        player, history = self._with_history(minutes, starts=[1] * 8 + [0, 0, 0, 1])
-        injured = self.scorer.minutes_model(player).p_start
-        cleared_at = history[-1]["kickoff_time"]
-        cleared = dict(player, news_added=cleared_at)
-        self.scorer.summaries[player["id"]]["history"] = history
-        self.assertGreater(self.scorer.minutes_model(cleared).p_start, injured)
+    # -- bans ---------------------------------------------------------------- #
 
-    def test_blanks_after_the_flag_cleared_still_count(self):
-        minutes = [90] * 9 + [0, 0, 0]
-        player, history = self._with_history(minutes, starts=[1] * 9 + [0, 0, 0])
-        plain = self.scorer.minutes_model(player).p_start
-        cleared = dict(player, news_added=history[8]["kickoff_time"])
-        self.assertAlmostEqual(self.scorer.minutes_model(cleared).p_start, plain)
+    def test_a_ban_is_not_read_as_being_dropped(self):
+        """Regression: Bogle's ban for a fifth booking halved his start chance."""
+        minutes = [90] * 11 + [0]
+        dropped, history = self._with_history(minutes)
+        dropped_p = self.scorer.minutes_model(dropped).p_start
+        banned, history = self._with_history(minutes, yellows=(2, 4, 6, 8, 10))
+        banned_p = self.scorer.minutes_model(banned).p_start
+        self.assertEqual(xpts.suspension_blanks(history), {11})
+        self.assertGreater(banned_p, dropped_p + 0.15)
+        self.assertGreater(banned_p, 0.7)
 
-    def test_a_flagged_player_is_not_forgiven(self):
-        minutes = [90] * 8 + [0, 0, 0, 90]
-        player, history = self._with_history(minutes, starts=[1] * 8 + [0, 0, 0, 1])
-        plain = self.scorer.minutes_model(player).p_start
-        flagged = dict(player, status="d", news="Knock - 75% chance of playing",
-                       news_added=history[-1]["kickoff_time"])
-        self.assertAlmostEqual(self.scorer.minutes_model(flagged).p_start, plain)
+    def test_a_ban_counts_for_less_than_a_benching_but_not_nothing(self):
+        """A player back from a ban starts less often than before it."""
+        banned, history = self._with_history([90] * 11 + [0], yellows=(2, 4, 6, 8, 10))
+        with_ban = self.scorer.minutes_model(banned).p_start
+        as_benching = self._p_start(banned, [dict(m, yellow_cards=0) for m in history])
+        as_never_missed = self._p_start(banned, history[:-1])
+        self.assertLess(as_benching, with_ban)
+        self.assertLess(with_ban, as_never_missed)
+
+    def test_a_fifth_booking_after_the_nineteenth_gameweek_costs_nothing(self):
+        _, history = self._with_history([90] * 21 + [0], yellows=(16, 17, 18, 19, 20))
+        self.assertEqual(xpts.suspension_blanks(history), set())
+
+    def test_a_tenth_booking_costs_two_matches(self):
+        bookings = (1, 3, 5, 7, 9, 11, 13, 15, 17, 19)
+        _, history = self._with_history([90] * 10 + [0] + [90] * 9 + [0, 0, 0],
+                                        yellows=bookings)
+        self.assertEqual(xpts.suspension_blanks(history), {10, 20, 21})
+
+    def test_a_red_card_excuses_at_most_three_blanks(self):
+        _, history = self._with_history([90] * 6 + [0] * 5, reds=(5,))
+        self.assertEqual(xpts.suspension_blanks(history), {6, 7, 8})
+
+    def test_a_ban_ends_when_he_plays_again(self):
+        _, history = self._with_history([90] * 6 + [0, 90, 0], reds=(5,))
+        self.assertEqual(xpts.suspension_blanks(history), {6})
+
+    def test_an_overturned_red_excuses_nothing(self):
+        _, history = self._with_history([90] * 6 + [90, 0], reds=(5,))
+        self.assertEqual(xpts.suspension_blanks(history), set())
+
+    # -- flags ---------------------------------------------------------------- #
+
+    def test_blanks_after_a_flag_are_the_absence(self):
+        """FPL stamps news when a flag is set, not when it is cleared."""
+        minutes = [90] * 10 + [0, 0]
+        plain, history = self._with_history(minutes)
+        flagged_then_cleared = dict(plain, news_added=_week(9, days=2))
+        self.assertEqual(xpts.flag_blanks(flagged_then_cleared, history), {10, 11})
+        self.assertGreater(self.scorer.minutes_model(flagged_then_cleared).p_start,
+                           self.scorer.minutes_model(plain).p_start + 0.15)
+
+    def test_a_flag_he_played_through_excuses_nothing(self):
+        minutes = [90] * 10 + [0, 0]
+        player, history = self._with_history(minutes)
+        knock = dict(player, news_added=_week(8, days=2))
+        self.assertEqual(xpts.flag_blanks(knock, history), set())
+        self.assertAlmostEqual(self.scorer.minutes_model(knock).p_start,
+                               self.scorer.minutes_model(player).p_start)
+
+    def test_an_update_part_way_through_excuses_a_regulars_earlier_blanks(self):
+        regular, history = self._with_history([90] * 8 + [0, 0, 90])
+        updated = dict(regular, news_added=_week(9, days=3))
+        self.assertEqual(xpts.flag_blanks(updated, history), {8, 9})
+
+    def test_a_squad_players_blanks_before_a_flag_still_count(self):
+        squad, history = self._with_history([20, 0, 15, 0, 25, 0, 0, 0, 30])
+        updated = dict(squad, news_added=_week(7, days=3))
+        self.assertEqual(xpts.flag_blanks(updated, history), set())
+
+    def test_a_cleared_flag_excuses_three_blanks_at_most(self):
+        """Regression: an old flag turned a fit, unpicked player into a starter."""
+        player, history = self._with_history([90] * 5 + [0] * 8)
+        cleared = dict(player, news_added=_week(4, days=2))
+        self.assertEqual(xpts.flag_blanks(cleared, history), {5, 6, 7})
+        still_out = dict(cleared, status="i", news="Knee injury - Unknown return date")
+        self.assertEqual(xpts.flag_blanks(still_out, history), set(range(5, 13)))
+
+    def test_a_flag_still_showing_is_read_the_same_way(self):
+        """Start chance is conditional on being fit; the flag itself is availability."""
+        player, history = self._with_history([90] * 10 + [0, 0])
+        doubtful = dict(player, status="d", news="Knock - 75% chance of playing",
+                        news_added=_week(9, days=2))
+        self.assertGreater(self.scorer.minutes_model(doubtful).p_start,
+                           self.scorer.minutes_model(player).p_start + 0.15)
+
+    def test_news_from_last_season_excuses_nothing(self):
+        player, history = self._with_history([0, 0] + [90] * 10)
+        stale = dict(player, news_added="2026-05-20T10:00:00Z")
+        self.assertEqual(xpts.flag_blanks(stale, history), set())
 
     def test_rotation_share_counts_other_regulars_left_out(self):
         """The share is about the club's other regulars, never the player himself."""

@@ -35,7 +35,9 @@ Each piece has its own estimate:
 
 * **Minutes** are a start probability, minutes if starting, and a chance of a
   substitute appearance, from the player's recent matches with recency
-  weighting. Ownership plays no part.
+  weighting. Ownership plays no part. A match missed through a ban (read
+  from the card counts) or a flagged absence (read from the news stamp)
+  counts for a quarter of a benching.
 * **Rates** (xG, xA, bonus, saves, defensive actions, cards) are per-90
   figures from this season. Past seasons and a price-based prior for the
   position act as a prior whose weight is capped, so three old seasons
@@ -158,9 +160,52 @@ ROTATION_FORGIVENESS = 0.0
 #: regular when measuring rotation.
 REGULAR_START_SHARE = 0.7
 
-#: How long after a flag clears a player's earlier blank matches are read as
-#: absences rather than as being left out. See ``ComponentScorer.minutes_model``.
-INJURY_RETURN_WINDOW_DAYS = 35
+#: Bans for bookings: (yellow cards, last gameweek the ban applies in, matches
+#: missed). Five by a club's 19th league match cost one match, ten by its 32nd
+#: cost two, fifteen at any point cost three.
+YELLOW_CARD_BANS = ((5, 19, 1), (10, 32, 2), (15, 38, 3))
+
+#: Most matches a red card is read as keeping a player out. FPL records a
+#: second booking and a straight red alike -- one red card, no yellow -- so the
+#: ban's length cannot be told apart: a second yellow costs one match, most
+#: straight reds three. Blanks after a red count as the ban until he next
+#: plays, up to this many. Of this season's 24 red cards, 22 were followed by
+#: at least one blank; after the other two the player played on.
+RED_CARD_MAX_BAN = 3
+
+#: How close to a news update a blank must fall to be read as the absence the
+#: news announced. FPL stamps ``news_added`` when a flag is set or its text
+#: changes, and leaves it alone when the flag is cleared. Of the players whose
+#: flag has since cleared and who played the match before the stamp, 66
+#: missed the match after it and 50 played: the absence follows the stamp.
+FLAG_WINDOW_DAYS = 21
+
+#: A news update part-way through an absence moves the stamp past its first
+#: blanks. Blanks just before the stamp are read as part of the absence only
+#: for a player who was a regular going into them -- at least
+#: :data:`FLAG_REGULAR_STARTS` starts in his last :data:`FLAG_REGULAR_LOOKBACK`
+#: appearances -- because for a squad player they are as likely to be
+#: selection as injury.
+FLAG_REGULAR_STARTS = 2
+FLAG_REGULAR_LOOKBACK = 3
+
+#: Most blanks a flag that has since cleared can excuse. Nothing says when it
+#: cleared, so a long run of blanks after it may be a fit player not being
+#: picked: Mosquera's September flag would otherwise excuse eleven straight
+#: blanks and nearly treble his chance of starting (0.07 to 0.19). Of the
+#: flagged regulars who have come back, 41 of 47 were out for three matches
+#: or fewer. A flag still showing excuses every blank since it was raised.
+FLAG_CLEARED_MAX_BLANKS = 3
+
+#: Weight of a match missed through a ban or flag in the start estimate, as a
+#: share of a benching's. It still ages the matches before it. A player back
+#: from a ban does not simply resume his old rate, and the longer he was out
+#: the less he does: this season 7 of 10 back from a one-match ban started
+#: the next match, 3 of 7 back from three. Over cutoffs GW4-12, for players
+#: back from a ban, counting the ban as a benching gave them a mean 0.32
+#: chance of starting against 0.53 who did (log loss 0.81); ignoring it gave
+#: 0.63 (0.80); a quarter gives 0.45 (0.73), with 0.1 the same and 0.4 worse.
+ABSENCE_WEIGHT = 0.25
 
 #: Prior weight, in 90s, for each rate. Noisier stats need more.
 PRIOR_90S = {
@@ -293,6 +338,91 @@ def _kickoff(fixture: dict) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _blank(match: dict) -> bool:
+    return not (match.get("minutes") or 0)
+
+
+def suspension_blanks(history: Sequence[dict]) -> set[int]:
+    """Positions in ``history`` of the matches a player missed through a ban.
+
+    A ban follows a red card, or a booking that takes a player to five, ten or
+    fifteen within the limits of :data:`YELLOW_CARD_BANS`, and covers the
+    league matches straight after it. FPL keeps no record of bans served, but
+    the card counts are in every match row, so the blanks that follow such a
+    match -- up to the ban's length, and only until he next plays -- are the
+    ban. A red card overturned on appeal is followed by an appearance, and
+    excuses nothing.
+
+    ``history`` is one season of match rows in kick-off order, as FPL returns
+    them.
+    """
+    out: set[int] = set()
+    yellows = 0
+    for i, match in enumerate(history):
+        before = yellows
+        yellows += int(match.get("yellow_cards") or 0)
+        gameweek = int(match.get("round") or 0)
+        length = 0
+        for cards, last_gameweek, matches in YELLOW_CARD_BANS:
+            if before < cards <= yellows and gameweek <= last_gameweek:
+                length = max(length, matches)
+        if match.get("red_cards"):
+            length = max(length, RED_CARD_MAX_BAN)
+        for j in range(i + 1, min(len(history), i + 1 + length)):
+            if not _blank(history[j]):
+                break
+            out.add(j)
+    return out
+
+
+def flag_blanks(player: dict, history: Sequence[dict]) -> set[int]:
+    """Positions in ``history`` of the matches a player missed while flagged.
+
+    FPL does not publish past flags, but ``news_added`` dates the latest one:
+    it is stamped when a flag is set or its text changes, and left alone when
+    the flag is cleared. So the absence that news announced is the run of
+    blank matches at that moment -- the blanks after it until he next plays,
+    and, if he was a regular going in, the blanks just before it, which is
+    where an update part-way through an absence leaves them. A flag he played
+    through (a knock, a 75% doubt) is followed by an appearance and excuses
+    nothing.
+
+    The reading is the same whether the flag has cleared or not: start
+    probability is conditional on being available, and availability comes
+    separately from the current flag.
+    """
+    added = _kickoff({"kickoff_time": player.get("news_added")})
+    if added is None or not history:
+        return set()
+    cleared = player.get("status", "a") == "a" and not (player.get("news") or "").strip()
+    budget = FLAG_CLEARED_MAX_BLANKS if cleared else len(history)
+    window = FLAG_WINDOW_DAYS * 86400.0
+    times = [_kickoff(m) for m in history]
+    first_after = next((i for i, t in enumerate(times) if t is not None and t >= added),
+                       len(history))
+    out: set[int] = set()
+
+    if (first_after < len(history)
+            and (times[first_after] - added).total_seconds() <= window):
+        for j in range(first_after, min(len(history), first_after + budget)):
+            if not _blank(history[j]):
+                break
+            out.add(j)
+
+    budget -= len(out)
+    last_before = first_after - 1
+    if (budget > 0 and last_before >= 0 and times[last_before] is not None
+            and (added - times[last_before]).total_seconds() <= window
+            and _blank(history[last_before])):
+        run_start = last_before
+        while run_start > 0 and _blank(history[run_start - 1]):
+            run_start -= 1
+        earlier = [m for m in history[:run_start] if not _blank(m)][-FLAG_REGULAR_LOOKBACK:]
+        if sum(1 for m in earlier if m.get("starts")) >= FLAG_REGULAR_STARTS:
+            out.update(range(max(run_start, last_before + 1 - budget), last_before + 1))
+    return out
 
 
 def team_expected_goals(summaries: dict[int, dict],
@@ -823,10 +953,15 @@ class ComponentScorer(scoring.PlayerScorer):
         if past_games > 0:
             prior_start = 0.5 * price_prior + 0.5 * min(0.95, past_starts / past_games)
 
+        absent = self.absences(player, history)
+        selection = [m for i, m in enumerate(history) if i not in absent]
         weight_sum = start_sum = 0.0
-        for age, match in enumerate(reversed(self._selection_history(player, history))):
+        for age, i in enumerate(reversed(range(len(history)))):
+            match = history[i]
             weight = START_RECENCY_DECAY ** age
-            if ROTATION_FORGIVENESS and not match.get("starts"):
+            if i in absent:
+                weight *= ABSENCE_WEIGHT
+            elif ROTATION_FORGIVENESS and not match.get("starts"):
                 share = self._rotation_share(player["id"], match)
                 weight *= max(0.0, 1.0 - ROTATION_FORGIVENESS * share)
             weight_sum += weight
@@ -838,7 +973,7 @@ class ComponentScorer(scoring.PlayerScorer):
         k = 3.0
         mins_if_start = (sum(starts) + k * priors["mins_start"]) / (len(starts) + k)
         p60 = (sum(1 for s in starts if s >= 60) + k * priors["p60"]) / (len(starts) + k)
-        benched = [float(m.get("minutes") or 0) for m in history if not m.get("starts")]
+        benched = [float(m.get("minutes") or 0) for m in selection if not m.get("starts")]
         p_sub = ((sum(1 for s in benched if s > 0) + k * priors["p_sub"])
                  / (len(benched) + k))
         sub_mins = [s for s in benched if s > 0]
@@ -849,30 +984,17 @@ class ComponentScorer(scoring.PlayerScorer):
                             mins_if_start=min(90.0, mins_if_start),
                             p_sub=p_sub, mins_if_sub=mins_if_sub)
 
-    def _selection_history(self, player: dict, history: list[dict]) -> list[dict]:
-        """Matches that say something about selection, as opposed to fitness.
+    @staticmethod
+    def absences(player: dict, history: list[dict]) -> set[int]:
+        """Positions in ``history`` of matches missed through a ban or a flag.
 
-        A blank while injured is not a manager's decision, and counting it as
-        one projects a fit player returning from injury as a squad player.
-        FPL does not publish past injury flags, but it does timestamp the
-        latest change to a player's news. If his flag has cleared recently --
-        he is available, with no news, and the change is within
-        :data:`INJURY_RETURN_WINDOW_DAYS` -- blank matches before that moment
-        are taken to be the injury and dropped. Blanks after it still count:
-        that is a fit player being left out.
+        Such a match is not a manager's decision, and counting it as one
+        projects a regular coming back as a squad player -- Bogle, suspended
+        for his fifth booking, was given a 53% chance of starting on his
+        return. Bans are read from the card counts (:func:`suspension_blanks`)
+        and flagged absences from the news stamp (:func:`flag_blanks`).
         """
-        if player.get("status", "a") != "a" or (player.get("news") or "").strip():
-            return history
-        cleared = _kickoff({"kickoff_time": player.get("news_added")})
-        if cleared is None or not history:
-            return history
-        latest = max((_kickoff(m) for m in history if _kickoff(m)), default=None)
-        if latest is None or (latest - cleared).days > INJURY_RETURN_WINDOW_DAYS:
-            return history
-        kept = [m for m in history
-                if (m.get("minutes") or 0) > 0 or m.get("starts")
-                or (_kickoff(m) is not None and _kickoff(m) >= cleared)]
-        return kept or history
+        return suspension_blanks(history) | flag_blanks(player, history)
 
     def rates(self, player: dict) -> PlayerRates:
         ev = self._evidence[player["id"]]
