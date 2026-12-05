@@ -266,6 +266,34 @@ class TestMinutesModel(unittest.TestCase):
                        news_added=history[-1]["kickoff_time"])
         self.assertAlmostEqual(self.scorer.minutes_model(flagged).p_start, plain)
 
+    def test_rotation_share_counts_other_regulars_left_out(self):
+        """The share is about the club's other regulars, never the player himself."""
+        shares = []
+        for player in self.bootstrap["elements"]:
+            for match in (self.summaries.get(player["id"]) or {}).get("history") or []:
+                share = self.scorer._rotation_share(player["id"], match)
+                self.assertGreaterEqual(share, 0.0)
+                self.assertLessEqual(share, 1.0)
+                shares.append(share)
+        self.assertTrue(shares)
+        # Most matches rest few regulars; some rest many.
+        self.assertLess(statistics.median(shares), 0.25)
+
+    def test_rotation_forgiveness_raises_a_benched_regular(self):
+        player = next(p for p in self.bootstrap["elements"]
+                      if p["element_type"] in (2, 3)
+                      and any(not m.get("starts") and self.scorer._rotation_share(p["id"], m) > 0.2
+                              for m in ((self.summaries.get(p["id"]) or {}).get("history") or [])[-1:]))
+        saved = xpts.ROTATION_FORGIVENESS
+        try:
+            xpts.ROTATION_FORGIVENESS = 0.0
+            plain = self.scorer.minutes_model(player).p_start
+            xpts.ROTATION_FORGIVENESS = 2.0
+            forgiven = self.scorer.minutes_model(player).p_start
+        finally:
+            xpts.ROTATION_FORGIVENESS = saved
+        self.assertGreater(forgiven, plain)
+
     def test_goalkeepers_do_not_come_off_the_bench(self):
         keeper = next(p for p in self.bootstrap["elements"] if p["element_type"] == 1)
         self.assertEqual(self.scorer.minutes_model(keeper).p_sub, 0.0)

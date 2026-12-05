@@ -647,7 +647,7 @@ fpl/
   xpts.py         Component expected-points model (the default)
   backtest.py     Point-in-time evaluation of the model against outcomes
 main.py           CLI
-tests/            268 tests, live data + simulated seasons + live server
+tests/            270 tests, live data + simulated seasons + live server
 RULES.md          Researched 2026/27 rules, with citations
 data/cache/       Cached API responses (gitignored)
 ```
@@ -660,7 +660,7 @@ data/cache/       Cached API responses (gitignored)
 python -m unittest discover -s tests -v
 ```
 
-268 tests covering the sell-on fee, formation enumeration, squad legality
+270 tests covering the sell-on fee, formation enumeration, squad legality
 (size, positions, budget, 3-per-club), captain selection, transfer hit
 arithmetic, and chip availability windows. They run against live cached data,
 so they double as an assertion that the API still matches RULES.md — if FPL

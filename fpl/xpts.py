@@ -140,6 +140,24 @@ SEASON_DECAY = 0.5
 #: 12 and 25 are equivalent.
 PAST_CAP_90S = 12.0
 
+#: How much a benching is forgiven when his club rested other regulars in the
+#: same match. A non-start's weight in the start estimate is multiplied by
+#: ``1 - ROTATION_FORGIVENESS * share``, where ``share`` is the fraction of the
+#: club's other regulars who also did not start. 0 ignores rotation.
+#:
+#: Measured and left off. It is the obvious objection to reading a midweek
+#: benching as a lost place, but this season does not support it: a regular
+#: starter (started his previous four) who was benched once started the next
+#: match 39-54% of the time after an ordinary match and 50% after a heavy
+#: rotation round (16 cases). Next-gameweek start log loss was 0.4444 at 0,
+#: 0.4435 at 1 -- noise -- and worse beyond. Revisit once the season has more
+#: congested weeks to learn from.
+ROTATION_FORGIVENESS = 0.0
+
+#: Share of his club's matches a player must have started to count as a
+#: regular when measuring rotation.
+REGULAR_START_SHARE = 0.7
+
 #: How long after a flag clears a player's earlier blank matches are read as
 #: absences rather than as being left out. See ``ComponentScorer.minutes_model``.
 INJURY_RETURN_WINDOW_DAYS = 35
@@ -495,6 +513,7 @@ class ComponentScorer(scoring.PlayerScorer):
                                                    self.current_year)
                           for p in self.players}
         self._fit_priors()
+        self._rotation = self._measure_rotation(fixtures)
         self.conversion = self._fit_conversion()
         self.clean_sheet_scale = self._fit_clean_sheet_scale(fixtures)
         self.defcon_scale = self._fit_defcon_scale()
@@ -550,6 +569,53 @@ class ComponentScorer(scoring.PlayerScorer):
 
         self._minutes_priors = self._fit_minutes_priors()
         self._dc_dispersion = self._fit_dc_dispersion()
+
+    def _measure_rotation(self, fixtures: Sequence[dict]) -> dict[tuple[int, int], tuple[set, set]]:
+        """For each club in each match: its regulars there, and who of them started.
+
+        A regular is a player who started at least :data:`REGULAR_START_SHARE`
+        of the matches he was registered for. Read per match, the share of a
+        club's regulars left out says whether a benching was a decision about
+        the player or about the fixture -- a midweek round where the club
+        rested half its side tells you little about any one of them.
+        """
+        by_id = {f["id"]: f for f in fixtures if f.get("id") is not None}
+        regular: set[int] = set()
+        rows_by_match: dict[tuple[int, int], dict[int, bool]] = {}
+        for player in self.players:
+            history = (self.summaries.get(player["id"]) or {}).get("history") or []
+            if len(history) >= 4:
+                share = sum(1 for m in history if m.get("starts")) / len(history)
+                if share >= REGULAR_START_SHARE:
+                    regular.add(player["id"])
+            for m in history:
+                fixture = by_id.get(m.get("fixture"))
+                if fixture is None:
+                    continue
+                team = fixture["team_h"] if m.get("was_home") else fixture["team_a"]
+                rows_by_match.setdefault((m["fixture"], team), {})[player["id"]] = bool(m.get("starts"))
+        out = {}
+        self._teams_in_fixture: dict[int, list[int]] = {}
+        self._rows_index: dict[tuple[int, int], set[int]] = {}
+        for key, rows in rows_by_match.items():
+            regs = {pid for pid in rows if pid in regular}
+            out[key] = (regs, {pid for pid in regs if rows[pid]})
+            self._teams_in_fixture.setdefault(key[0], []).append(key[1])
+            self._rows_index[key] = set(rows)
+        return out
+
+    def _rotation_share(self, player_id: int, match: dict) -> float:
+        """Share of the club's *other* regulars who did not start this match."""
+        fixture_id = match.get("fixture")
+        for team_side in self._teams_in_fixture.get(fixture_id, ()):
+            regs, started = self._rotation[(fixture_id, team_side)]
+            if player_id not in self._rows_index.get((fixture_id, team_side), ()):
+                continue
+            others = regs - {player_id}
+            if not others:
+                return 0.0
+            return len(others - started) / len(others)
+        return 0.0
 
     def _fit_conversion(self) -> dict[tuple[str, int], float]:
         """FPL goals per xG and FPL assists per xA, by position.
@@ -760,6 +826,9 @@ class ComponentScorer(scoring.PlayerScorer):
         weight_sum = start_sum = 0.0
         for age, match in enumerate(reversed(self._selection_history(player, history))):
             weight = START_RECENCY_DECAY ** age
+            if ROTATION_FORGIVENESS and not match.get("starts"):
+                share = self._rotation_share(player["id"], match)
+                weight *= max(0.0, 1.0 - ROTATION_FORGIVENESS * share)
             weight_sum += weight
             start_sum += weight * (1.0 if match.get("starts") else 0.0)
         p_start = ((start_sum + START_PRIOR_MATCHES * prior_start)
