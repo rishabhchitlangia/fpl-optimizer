@@ -103,7 +103,19 @@ TEAM_XG_WEIGHT = 0.8
 TEAM_RIDGE = 5.0
 
 #: Per-day decay on match weight in the team model, a half-life of about ten
-#: weeks. 0 and 0.02 both scored slightly worse.
+#: weeks: how far recent form leads. Re-tested after GW15 on predicting each
+#: side's goals (Poisson NLL, eleven walk-forward windows, lower is better):
+#:
+#:     half-life     next GW (220 sides)   next 3 GWs (600 sides)
+#:     none          1.4905                1.4828
+#:     20 weeks      1.4896                1.4818
+#:     10 weeks      1.4894                1.4816
+#:     5 weeks       1.4907                1.4827
+#:     3.3 weeks     1.4929                1.4846
+#:     1.4 weeks     1.5021                1.4936
+#:
+#: Leaning harder on the last few matches makes every forecast worse; a run of
+#: results over a month is mostly noise.
 TEAM_DECAY_PER_DAY = 0.01
 
 #: Fraction of the modelled attacking fixture effect passed through. With a

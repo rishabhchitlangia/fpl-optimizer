@@ -354,8 +354,10 @@ Counting the absence as a full benching left players back from a ban with a
 three, 3 of 7.
 
 **Team strength** is a log-linear model fitted on expected goals blended with
-actual goals (80/20), with a ridge penalty and a ten-week half-life. Fitted on
-goals alone, the previous Dixon-Coles model predicted the next gameweek's goals
+actual goals (80/20), with a ridge penalty and a ten-week half-life. Re-tested
+after GW15, shorter memories that chase recent form (five, three or one and a
+half weeks) predicted goals steadily worse, so form leads only as far as the
+ten-week half-life lets it. Fitted on goals alone, the previous Dixon-Coles model predicted the next gameweek's goals
 *worse than assuming every club is average*; this one beats both.
 Attacking fixture factors compare a club's expected goals in a fixture with
 **its own** average, not the league's, so a strong club's strength is counted
