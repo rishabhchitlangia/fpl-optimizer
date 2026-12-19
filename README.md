@@ -258,6 +258,10 @@ Three simplifications, all deliberate and all reported in the output:
 
 - **Prices are held fixed.** Modelling changes would make the budget depend on
   the plan itself, and the 50% sell-on fee halves a rise's value anyway.
+  Players you already own count at their *selling* price for as long as you
+  keep them, because that is what selling them would raise. Pricing them at
+  list price hid £2.0m of one real squad's money, along with every plan that
+  needed it.
 - **Chips are not planned.** Wildcards and Free Hits change the transfer rules
   entirely, and the blank/double calendar is not knowable this far ahead.
   `chips.py` still flags them week to week.
@@ -666,7 +670,7 @@ fpl/
   xpts.py         Component expected-points model (the default)
   backtest.py     Point-in-time evaluation of the model against outcomes
 main.py           CLI
-tests/            281 tests, live data + simulated seasons + live server
+tests/            283 tests, live data + simulated seasons + live server
 RULES.md          Researched 2026/27 rules, with citations
 data/cache/       Cached API responses (gitignored)
 ```
@@ -679,7 +683,7 @@ data/cache/       Cached API responses (gitignored)
 python -m unittest discover -s tests -v
 ```
 
-281 tests covering the sell-on fee, formation enumeration, squad legality
+283 tests covering the sell-on fee, formation enumeration, squad legality
 (size, positions, budget, 3-per-club), captain selection, transfer hit
 arithmetic, and chip availability windows. They run against live cached data,
 so they double as an assertion that the API still matches RULES.md — if FPL

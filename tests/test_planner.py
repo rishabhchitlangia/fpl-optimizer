@@ -223,6 +223,40 @@ class TestPlanQuality(PlannerTestCase):
         self.assertGreater(path.solve_seconds, 0.0)
 
 
+class TestSellingPrices(PlannerTestCase):
+    """Players already owned are worth their selling price, not their list price."""
+
+    def _risers(self, gap=2):
+        """Selling prices £0.1m * ``gap`` below list for the whole squad."""
+        return {p: self.players[p]["now_cost"] - gap for p in self.squad}
+
+    def test_a_squad_of_risers_can_be_kept_with_an_empty_bank(self):
+        # Keeping the squad costs exactly its sale value, so holding it with
+        # nothing in the bank must be feasible. Pricing the keepers at list
+        # put this squad £3.0m over budget and found no plan at all.
+        prices = self._risers()
+        path = planner.plan_transfers(
+            self.bootstrap, self.projections, self.squad, self.HORIZON[:2],
+            free_transfers=1, bank=0, selling_prices=prices, locked=self.squad)
+        for plan in path.gameweeks:
+            self.assertEqual(sorted(plan.squad_ids), sorted(self.squad))
+            self.assertEqual(plan.squad_cost, sum(prices.values()))
+
+    def test_keepers_count_at_selling_price_and_everyone_else_at_list(self):
+        prices = self._risers()
+        budget = sum(prices.values())
+        path = planner.plan_transfers(
+            self.bootstrap, self.projections, self.squad, self.HORIZON,
+            free_transfers=2, bank=0, selling_prices=prices)
+        kept = set(self.squad)
+        for plan in path.gameweeks:
+            kept &= set(plan.squad_ids)
+            cost = sum(prices[p] if p in kept else self.players[p]["now_cost"]
+                       for p in plan.squad_ids)
+            self.assertEqual(plan.squad_cost, cost, f"GW{plan.gameweek}")
+            self.assertLessEqual(cost, budget, f"GW{plan.gameweek}")
+
+
 class TestEdgeCases(PlannerTestCase):
     """Degenerate inputs."""
 

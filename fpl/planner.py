@@ -38,6 +38,9 @@ Deliberate simplifications
 * **Prices are held fixed** across the horizon. Modelling price changes would
   make the budget constraint depend on the plan itself, and the 50% sell-on fee
   means a rise is worth half its face value anyway. Documented in RULES.md §5.
+  A player owned from the start counts at his *selling* price for as long as
+  he is kept, since that is what selling him would raise; bought back after a
+  sale, he costs list price like anyone else.
 * **Chips are not planned.** Wildcards and Free Hits change the transfer rules
   entirely; planning them belongs with the blank/double calendar, which is not
   knowable this far ahead. :mod:`fpl.chips` still flags them week to week.
@@ -112,7 +115,8 @@ class GameweekPlan:
         hits: Points paid for exceeding free transfers.
         free_transfers_available: Free transfers held going into the gameweek.
         predicted_points: Expected points, captain doubled, before hits.
-        squad_cost: Squad cost in tenths of a million.
+        squad_cost: Squad cost in tenths of a million: list prices, except
+            players kept since the start, who count at their selling price.
     """
 
     gameweek: int
@@ -289,6 +293,21 @@ def plan_transfers(bootstrap: dict, projections: dict[int, Projection],
         - TRANSFER_HIT_COST * pulp.lpSum(hits[gw] for gw in weeks)
     )
 
+    # Budget. Everything is priced at list, except that a player owned from the
+    # start is worth his selling price for as long as he is kept: keeping him
+    # costs exactly what selling him would raise. Pricing keepers at list
+    # hid their unbanked profit, £2.0m across one real squad of risers, and
+    # with it every plan that needed that money. A player sold and bought
+    # back costs list price like anyone else.
+    budget = bank + sum(
+        selling_prices.get(pid, players[pid]["now_cost"]) for pid in current)
+    pool_set = set(pool)
+    sale_gap = {pid: players[pid]["now_cost"]
+                - selling_prices.get(pid, players[pid]["now_cost"])
+                for pid in current if pid in pool_set}
+    sale_gap = {pid: gap for pid, gap in sale_gap.items() if gap}
+    kept = pulp.LpVariable.dicts("kept", (sorted(sale_gap), weeks), cat="Binary")
+
     # --- Per-gameweek squad legality -------------------------------------- #
     for gw in weeks:
         problem += pulp.lpSum(squad[pid][gw] for pid in pool) == squad_size
@@ -314,10 +333,10 @@ def plan_transfers(bootstrap: dict, projections: dict[int, Projection],
             problem += captain[pid][gw] <= start[pid][gw]
 
         # Budget. Prices are held fixed, so the same limit applies every week.
-        budget = bank + sum(
-            selling_prices.get(pid, players[pid]["now_cost"]) for pid in current)
         problem += (pulp.lpSum(players[pid]["now_cost"] * squad[pid][gw]
-                               for pid in pool) <= budget)
+                               for pid in pool)
+                    - pulp.lpSum(gap * kept[pid][gw] for pid, gap in sale_gap.items())
+                    <= budget)
 
     # --- Transfer continuity ---------------------------------------------- #
     for index, gw in enumerate(weeks):
@@ -327,6 +346,13 @@ def plan_transfers(bootstrap: dict, projections: dict[int, Projection],
             problem += squad[pid][gw] - previous == moved_in[pid][gw] - moved_out[pid][gw]
             # A player cannot arrive and leave in the same gameweek.
             problem += moved_in[pid][gw] + moved_out[pid][gw] <= 1
+
+        # kept = owned in every gameweek so far, pinned exactly both ways.
+        for pid in sale_gap:
+            held_before = kept[pid][weeks[index - 1]] if index else 1
+            problem += kept[pid][gw] <= squad[pid][gw]
+            problem += kept[pid][gw] <= held_before
+            problem += kept[pid][gw] >= squad[pid][gw] + held_before - 1
 
         transfers = pulp.lpSum(moved_in[pid][gw] for pid in pool)
         problem += free_used[gw] <= free_available[gw]
@@ -393,7 +419,9 @@ def plan_transfers(bootstrap: dict, projections: dict[int, Projection],
             hits=week_hits,
             free_transfers_available=int(round(free_available[gw].value() or 1)),
             predicted_points=week_points,
-            squad_cost=sum(players[pid]["now_cost"] for pid in chosen),
+            squad_cost=(sum(players[pid]["now_cost"] for pid in chosen)
+                        - sum(gap for pid, gap in sale_gap.items()
+                              if (kept[pid][gw].value() or 0) > 0.5)),
         ))
 
         total_points += week_points
