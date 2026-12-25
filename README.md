@@ -351,6 +351,14 @@ counts for a quarter of a benching rather than a full one:
   until he plays again are the absence, and so are the blanks just before an
   update if he was a regular. A cleared flag excuses three blanks at most,
   since nothing says when it cleared.
+- **Bans ahead** are priced as well. A player a booking short of a threshold
+  carries the chance of reaching it inside the horizon, from his card rate,
+  and each later fixture is discounted by the chance he is suspended for it.
+  The card rate is close to calibrated where it matters: the most card-prone
+  eighth of players were given a 17.5% chance of a booking in their next
+  match, and 17.8% were booked. Over three gameweeks it lifted the top-20
+  edge from +1.32 to +1.41 and cut the top-tenth over-prediction from +0.25
+  to +0.13.
 
 Counting the absence as a full benching left players back from a ban with a
 32% chance of starting when 53% did; ignoring it gave 63%; a quarter gives
@@ -601,30 +609,31 @@ python -m fpl.backtest
 
 This rewinds the data to the end of each past gameweek — results, player
 history, prices, ownership — projects forward, and scores the projection
-against what happened. Figures for 2026/27, cutoffs gameweek 4–12:
+against what happened. Figures for 2026/27, cutoffs gameweek 4–15 (4–13 for
+three gameweeks ahead):
 
 | Predicting the next gameweek | Rank correlation | Edge (pts/player/GW) | Top-tenth over-prediction |
 |---|---|---|---|
-| Rank by total points so far | 0.19 | +0.8 | — |
-| Rank by minutes played | 0.23 | +0.8 | — |
-| Previous model (`bayes`) | 0.34 | +1.4 | +0.64 |
-| **Component model (default)** | 0.31 | **+1.7** | **+0.03** |
+| Rank by total points so far | 0.22 | +0.9 | — |
+| Rank by minutes played | 0.23 | +0.7 | — |
+| Previous model (`bayes`) | 0.35 | +1.6 | +0.61 |
+| **Component model (default)** | 0.32 | **+1.8** | **−0.10** |
 
 | Predicting the next three gameweeks | Rank correlation | Edge | Top-tenth over-prediction |
 |---|---|---|---|
-| Previous model (`bayes`) | 0.36 | +0.8 | +1.24 |
-| **Component model (default)** | 0.34 | **+1.1** | **+0.42** |
+| Previous model (`bayes`) | 0.37 | +1.2 | +0.91 |
+| **Component model (default)** | 0.36 | **+1.4** | **+0.13** |
 
 *Edge* is how much the model's 20 highest-rated players outscored the average
 regular starter. *Top-tenth over-prediction* is how far the players the model
 rates highest fall short of their projection, per gameweek.
 
 - **The component model picks better players and is honest about them.** Its
-  favourites outscore the previous model's by a quarter of a point per player
-  per gameweek, and the projection for those players is almost exactly right
-  next week rather than overstated by two-thirds of a point.
+  favourites outscore the previous model's by a fifth of a point per player
+  per gameweek, and the projection for those players is within a tenth of a
+  point next week rather than overstated by six-tenths.
 - **The previous model orders the whole player pool slightly better** (rank
-  correlation 0.34 against 0.31). The difference sits mostly among fringe
+  correlation 0.35 against 0.32). The difference sits mostly among fringe
   players nobody would pick. A 50/50 blend of the two keeps that ordering but
   gives back much of the calibration gain, so the default is the component
   model alone.
@@ -670,7 +679,7 @@ fpl/
   xpts.py         Component expected-points model (the default)
   backtest.py     Point-in-time evaluation of the model against outcomes
 main.py           CLI
-tests/            283 tests, live data + simulated seasons + live server
+tests/            288 tests, live data + simulated seasons + live server
 RULES.md          Researched 2026/27 rules, with citations
 data/cache/       Cached API responses (gitignored)
 ```
@@ -683,7 +692,7 @@ data/cache/       Cached API responses (gitignored)
 python -m unittest discover -s tests -v
 ```
 
-283 tests covering the sell-on fee, formation enumeration, squad legality
+288 tests covering the sell-on fee, formation enumeration, squad legality
 (size, positions, budget, 3-per-club), captain selection, transfer hit
 arithmetic, and chip availability windows. They run against live cached data,
 so they double as an assertion that the API still matches RULES.md — if FPL

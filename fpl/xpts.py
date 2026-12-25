@@ -37,7 +37,9 @@ Each piece has its own estimate:
   substitute appearance, from the player's recent matches with recency
   weighting. Ownership plays no part. A match missed through a ban (read
   from the card counts) or a flagged absence (read from the news stamp)
-  counts for a quarter of a benching.
+  counts for a quarter of a benching. A player close to a booking ban carries
+  the chance of serving it: each fixture is discounted by the probability
+  that bookings earlier in the horizon have him suspended for it.
 * **Rates** (xG, xA, bonus, saves, defensive actions, cards) are per-90
   figures from this season. Past seasons and a price-based prior for the
   position act as a prior whose weight is capped, so three old seasons
@@ -386,6 +388,37 @@ def suspension_blanks(history: Sequence[dict]) -> set[int]:
             if not _blank(history[j]):
                 break
             out.add(j)
+    return out
+
+
+def ban_after_booking(yellows: int, gameweek: int) -> int:
+    """Matches banned for a booking in ``gameweek`` that takes him to ``yellows``."""
+    for cards, last_gameweek, matches in YELLOW_CARD_BANS:
+        if yellows == cards and gameweek <= last_gameweek:
+            return matches
+    return 0
+
+
+def advance_bookings(states: dict[tuple[int, int], float], p_booked: float,
+                     gameweek: int) -> dict[tuple[int, int], float]:
+    """Carry a player's chances of (yellow cards, ban matches left) past one fixture.
+
+    A player serving a ban misses the fixture and ticks it off. A free one is
+    booked with ``p_booked``; a booking that reaches a threshold bans him from
+    the next fixture on. The booking chance comes from the cards rate, which
+    walk-forward over GW4-15 (5,396 player-matches) predicted 7.7% bookings
+    where 9.0% happened -- a little low overall, but 17.5% against 17.8% for
+    the most card-prone eighth, who are the players near a ban.
+    """
+    out: dict[tuple[int, int], float] = {}
+    for (yellows, left), p in states.items():
+        if left:
+            key = (yellows, left - 1)
+            out[key] = out.get(key, 0.0) + p
+            continue
+        out[(yellows, 0)] = out.get((yellows, 0), 0.0) + p * (1.0 - p_booked)
+        key = (yellows + 1, ban_after_booking(yellows + 1, gameweek))
+        out[key] = out.get(key, 0.0) + p * p_booked
     return out
 
 
@@ -1088,6 +1121,9 @@ class ComponentScorer(scoring.PlayerScorer):
         xgi = 0.0
         total_minutes = 0.0
 
+        history = (self.summaries.get(player["id"]) or {}).get("history") or []
+        bookings = {(sum(int(m.get("yellow_cards") or 0) for m in history), 0): 1.0}
+
         first_gw = min(gameweeks) if gameweeks else 0
         for gw in gameweeks:
             survival = FUTURE_AVAILABILITY ** max(0, gw - first_gw)
@@ -1100,6 +1136,12 @@ class ComponentScorer(scoring.PlayerScorer):
                 if first_avail is None:
                     first_avail = avail
                 avail *= survival
+                # A ban from bookings earlier in the horizon; the first fixture
+                # never has one here, since FPL already flags a ban it knows of.
+                banned = sum(p for (_, left), p in bookings.items() if left)
+                bookings = advance_bookings(
+                    bookings, 1.0 - math.exp(-r.yc * avail * mm.expected_minutes / 90.0), gw)
+                avail *= 1.0 - banned
                 f = self._fixture_factors(player["team"], fixture)
                 p_start = avail * mm.p_start
                 p60 = p_start * mm.p60_if_start

@@ -449,6 +449,73 @@ class TestProjection(unittest.TestCase):
         self.assertLess(far, near)
 
 
+class TestBanRisk(unittest.TestCase):
+    """A player one booking short of a ban may serve it inside the horizon."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bootstrap, cls.fixtures, cls.summaries = _live()
+        cls.scorer = xpts.ComponentScorer(cls.bootstrap, cls.fixtures, cls.summaries)
+        single = lambda p, gws: all(len(cls.scorer.context.fixtures_for(p["team"], g)) == 1 for g in gws)
+        cls.player = next(p for p in cls.bootstrap["elements"] if p["element_type"] == 3
+                          and single(p, (10, 11, 12, 20, 21, 22, 25, 26, 27)))
+
+    def _project(self, yellows, gameweeks, bans=None):
+        """Per-gameweek points after nine full matches with ``yellows`` bookings."""
+        history = [{"round": i + 1, "minutes": 90, "starts": 1, "kickoff_time": _week(i),
+                    "yellow_cards": 1 if i < yellows else 0, "red_cards": 0}
+                   for i in range(max(9, yellows))]
+        player = dict(self.player, status="a", news="", news_added=None,
+                      chance_of_playing_next_round=None)
+        saved_summary, saved_bans = self.scorer.summaries.get(player["id"]), xpts.YELLOW_CARD_BANS
+        try:
+            self.scorer.summaries[player["id"]] = {"history": history, "history_past": []}
+            if bans is not None:
+                xpts.YELLOW_CARD_BANS = bans
+            return self.scorer._project_player(player, list(gameweeks)).per_gameweek
+        finally:
+            self.scorer.summaries[player["id"]] = saved_summary
+            xpts.YELLOW_CARD_BANS = saved_bans
+
+    def test_one_booking_short_discounts_the_matches_after_the_next(self):
+        risky = self._project(4, (10, 11, 12))
+        no_bans = self._project(4, (10, 11, 12), bans=())
+        self.assertAlmostEqual(risky[10], no_bans[10])
+        for gw in (11, 12):
+            self.assertLess(risky[gw], no_bans[gw])
+            # About the chance of one booking, not a wipe-out.
+            self.assertGreater(risky[gw] / no_bans[gw], 0.6)
+
+    def test_a_player_out_of_reach_of_a_ban_is_untouched(self):
+        safe = self._project(1, (10, 11, 12))
+        no_bans = self._project(1, (10, 11, 12), bans=())
+        for gw in (10, 11, 12):
+            self.assertAlmostEqual(safe[gw], no_bans[gw])
+
+    def test_a_fifth_booking_after_the_nineteenth_gameweek_bans_nobody(self):
+        late = self._project(4, (20, 21, 22))
+        no_bans = self._project(4, (20, 21, 22), bans=())
+        for gw in (20, 21, 22):
+            self.assertAlmostEqual(late[gw], no_bans[gw])
+
+    def test_a_tenth_booking_risks_two_matches(self):
+        risky = self._project(9, (25, 26, 27))
+        no_bans = self._project(9, (25, 26, 27), bans=())
+        self.assertAlmostEqual(risky[25], no_bans[25])
+        # A booking in GW25 bans him for 26 and 27, so 27 is discounted by at
+        # least the same chance as 26 (and more, from a GW26 booking).
+        self.assertLess(risky[26], no_bans[26])
+        self.assertLessEqual(risky[27] / no_bans[27], risky[26] / no_bans[26] + 1e-9)
+
+    def test_the_state_carries_a_ban_to_the_next_fixture_only(self):
+        states = xpts.advance_bookings({(4, 0): 1.0}, 0.25, 18)
+        self.assertAlmostEqual(states[(5, 1)], 0.25)
+        self.assertAlmostEqual(states[(4, 0)], 0.75)
+        served = xpts.advance_bookings(states, 0.25, 19)
+        self.assertAlmostEqual(served[(5, 0)], 0.25)   # ban served, nothing new
+        self.assertAlmostEqual(served[(5, 1)], 0.75 * 0.25)
+
+
 class TestAgainstTheOldModel(unittest.TestCase):
     """Why the component model is the default, asserted on live data."""
 
